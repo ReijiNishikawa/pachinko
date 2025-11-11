@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simple Pachinko (Demo)</title>
+<style>
+  html,body { height:100%; margin:0; font-family:system-ui, -apple-system, "Segoe UI", Roboto; background:#0b1220; color:#f3f4f6; }
+  #wrap { display:flex; flex-direction:column; height:100vh; gap:8px; padding:12px; box-sizing:border-box; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  #board { flex:1; border-radius:12px; background:linear-gradient(#071226,#0b1220); box-shadow:0 8px 30px rgba(0,0,0,0.6); position:relative; overflow:hidden; }
+  #hud { display:flex; gap:12px; align-items:center; }
+  button { background:#2563eb; color:white; border:0; padding:8px 12px; border-radius:8px; cursor:pointer; }
+  button:active { transform:translateY(1px); }
+  #controls { display:flex; gap:8px; align-items:center; }
+  #score { font-weight:700; font-size:1.1rem; }
+  #info { font-size:0.9rem; color:#cbd5e1 }
+  canvas { width:100%; height:100%; display:block; }
+  @media (max-width:600px) { header { flex-direction:column; align-items:flex-start } }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <div>
+      <h2 style="margin:0">Simple Pachinko</h2>
+      <div id="info">クリックで玉を発射｜GitHub Pages 向けデモ</div>
+    </div>
+    <div id="hud">
+      <div id="score">Score: 0</div>
+      <div id="controls">
+        <button id="spawnBtn">発射</button>
+        <button id="resetBtn">リセット</button>
+      </div>
+    </div>
+  </header>
+  <div id="board"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js" integrity="" crossorigin="anonymous"></script>
+<script>
+(() => {
+const { Engine, Render, Runner, World, Bodies, Body, Events, Composite, Composites, Constraint, Mouse, MouseConstraint, Vector } = Matter;
+
+const board = document.getElementById('board');
+const scoreEl = document.getElementById('score');
+const spawnBtn = document.getElementById('spawnBtn');
+const resetBtn = document.getElementById('resetBtn');
+
+const width = Math.max(360, Math.min(900, window.innerWidth - 40));
+const height = Math.max(500, Math.min(1200, window.innerHeight - 140));
+
+const engine = Engine.create();
+engine.world.gravity.y = 1.0;
+
+const render = Render.create({
+  element: board,
+  engine: engine,
+  options: {
+    width: width,
+    height: height,
+    wireframes: false,
+    background: 'transparent',
+    showAngleIndicator: false
+  }
+});
+
+Render.run(render);
+const runner = Runner.create();
+Runner.run(runner, engine);
+
+const world = engine.world;
+const wallThickness = 50;
+
+// walls
+World.add(world, [
+  Bodies.rectangle(width/2, -wallThickness/2, width, wallThickness, { isStatic:true }), // top hidden
+  Bodies.rectangle(width/2, height + wallThickness/2, width, wallThickness, { isStatic:true }), // bottom
+  Bodies.rectangle(-wallThickness/2, height/2, wallThickness, height, { isStatic:true }),
+  Bodies.rectangle(width + wallThickness/2, height/2, wallThickness, height, { isStatic:true })
+]);
+
+// sloped sides to keep balls in
+World.add(world, Bodies.rectangle(width/2, height-40, width-200, 20, { isStatic:true, angle: Math.PI*0.02 }));
+
+// pegs grid
+const pegRadius = 6;
+const rows = 9;
+const cols = Math.floor(width / 40);
+for (let r=0; r<rows; r++) {
+  for (let c=0; c<cols; c++) {
+    const offset = (r % 2) * 20;
+    const x = 40 + c*40 + offset + (Math.random()-0.5)*6;
+    const y = 80 + r*55 + (Math.random()-0.5)*8;
+    const peg = Bodies.circle(x, y, pegRadius, { isStatic:true, restitution:0.6, render:{fillStyle:'#f97316'}});
+    World.add(world, peg);
+  }
+}
+
+// pockets (scoring bins) at bottom
+const pockets = [];
+const pocketCount = 6;
+const pocketWidth = Math.floor(width / pocketCount);
+const pocketY = height - 20;
+for (let i=0;i<=pocketCount;i++){
+  const x = i * pocketWidth;
+  const wall = Bodies.rectangle(x, pocketY, 6, 120, { isStatic:true, render:{fillStyle:'#0f1724'}});
+  World.add(world, wall);
+}
+for (let i=0;i<pocketCount;i++){
+  const px = i * pocketWidth + pocketWidth/2;
+  const pocket = Bodies.rectangle(px, height - 6, pocketWidth - 4, 12, { isStatic:true, isSensor:true, label:`pocket_${i}`, render:{visible:false} });
+  pocket.score = (pocketCount - i) * 10; // example: right->left scoring
+  pockets.push(pocket);
+  World.add(world, pocket);
+}
+
+// launcher (visual only - we'll spawn balls)
+const launcherX = 50;
+let ballCount = 0;
+let totalScore = 0;
+
+// spawn function
+function spawnBall(x = launcherX) {
+  const r = 9 + Math.random()*3;
+  const b = Bodies.circle(x, 40, r, { restitution:0.4, friction:0.02, density:0.001, label:'ball', render:{fillStyle:'#60a5fa'} });
+  Body.setVelocity(b, { x: 3*(Math.random()-0.5), y: 0 });
+  World.add(world, b);
+  ballCount++;
+  return b;
+}
+
+// collision detection for pocket scoring: use collisionActive or collisionStart
+Events.on(engine, 'collisionStart', (ev) => {
+  for (const pair of ev.pairs) {
+    const a = pair.bodyA, b = pair.bodyB;
+    [a,b].forEach(body => {
+      if (body.label && body.label.startsWith('pocket_')) {
+        const other = (body === a) ? b : a;
+        if (other.label === 'ball') {
+          // score and remove ball
+          const scoreVal = body.score || 0;
+          totalScore += scoreVal;
+          scoreEl.textContent = 'Score: ' + totalScore;
+          // remove after a short delay so it visually falls
+          setTimeout(()=> {
+            try { World.remove(world, other); } catch(e){}
+          }, 80);
+        }
+      }
+    });
+  }
+});
+
+// mouse to spawn balls by clicking board
+board.addEventListener('click', (e) => {
+  const rect = board.getBoundingClientRect();
+  const x = Math.max(20, Math.min(width-20, e.clientX - rect.left));
+  spawnBall(x);
+});
+
+// UI buttons
+spawnBtn.addEventListener('click', ()=> spawnBall());
+resetBtn.addEventListener('click', ()=> {
+  // remove all balls
+  Composite.allBodies(world).forEach(b => {
+    if (b.label === 'ball') World.remove(world, b);
+  });
+  totalScore = 0;
+  scoreEl.textContent = 'Score: 0';
+});
+
+// keep canvas resizing
+window.addEventListener('resize', ()=> {
+  const w = Math.max(360, Math.min(900, window.innerWidth - 40));
+  render.canvas.width = w;
+  render.canvas.style.width = '100%';
+});
+
+})();
+</script>
+</body>
+</html>
